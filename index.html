@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tonight's sky from Toronto</title>
+
+  <!--
+    STEP 1: Load the Astronomy Engine library from a CDN.
+    This gives us a global object called "Astronomy" with all the
+    functions we need to work out where the planets are.
+
+    "integrity" is a fingerprint (hash) of the exact library file. The browser
+    checks the downloaded file against it and refuses to run it if even one
+    byte is different, so a hacked or changed CDN file can't run on this site.
+    "crossorigin" is needed for that check to work on a file from another site.
+    If you ever change the version number, the hash must be updated too.
+  -->
+  <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"
+          integrity="sha384-LTVHvxfbG3XHla4Lu0C0s9U18B2sBOuzJIeOoVHm2t05SOOORvMbBMEVjXrGau9g"
+          crossorigin="anonymous"></script>
+
+  <style>
+    /* Simple dark "night sky" styling */
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0b1026;
+      color: #e8ecff;
+      max-width: 560px;
+      margin: 40px auto;
+      padding: 0 16px;
+    }
+    h1 { margin-bottom: 4px; }
+    h2 { margin: 32px 0 0; font-size: 1.2em; }
+    #time { color: #9fb0ff; margin-top: 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #26305a; }
+    th { color: #9fb0ff; font-weight: 600; }
+    .note { color: #8a93b8; font-size: 0.9em; }
+
+    /* The toggle: two radio buttons styled to look like one switch */
+    .sky-toggle { display: inline-flex; border: 1px solid #3a4680; border-radius: 8px; overflow: hidden; }
+    .sky-toggle input { display: none; }           /* hide the round radio dots */
+    .sky-toggle label { padding: 6px 14px; cursor: pointer; color: #9fb0ff; }
+    /* "input:checked + label" means: the label right after a checked radio button */
+    .sky-toggle input:checked + label { background: #3a4680; color: #ffffff; }
+  </style>
+</head>
+<body>
+
+  <h1>Tonight's sky from Toronto</h1>
+  <p id="time">Loading…</p>
+
+  <!--
+    The City sky / Dark sky toggle.
+    These are radio buttons: in a group with the same "name",
+    only one can be selected at a time. "checked" on City sky
+    makes it the default. Each "value" is that option's cutoff magnitude.
+  -->
+  <div class="sky-toggle">
+    <input type="radio" name="sky" id="sky-city" value="4" checked>
+    <label for="sky-city">City sky</label>
+    <input type="radio" name="sky" id="sky-dark" value="6">
+    <label for="sky-dark">Dark sky</label>
+  </div>
+
+  <h2>Moon and planets</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Object</th>
+        <th>Altitude</th>
+        <th>Direction</th>
+        <th>Brightness</th>
+        <th>Can I see it?</th>
+      </tr>
+    </thead>
+    <!-- The rows of this table body are filled in by JavaScript below -->
+    <tbody id="sky-list"></tbody>
+  </table>
+
+  <h2>Bright stars</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Star</th>
+        <th>Altitude</th>
+        <th>Direction</th>
+        <th>Brightness</th>
+        <th>Can I see it?</th>
+      </tr>
+    </thead>
+    <!-- Filled in by JavaScript too, the same way as the table above -->
+    <tbody id="star-list"></tbody>
+  </table>
+
+  <p class="note">
+    Altitude is how high above the horizon an object is (0° = on the horizon, 90° = straight up).
+    Brightness is the "magnitude": smaller numbers are brighter, and negative numbers are very bright.
+    Without a telescope, the faintest you can see is about magnitude 4 in a city
+    and about magnitude 6 from a dark place in the countryside.
+    Updates every minute.
+  </p>
+
+  <script>
+    // STEP 2: Describe where we are observing from.
+    // Toronto: latitude 43.65° north, longitude 79.38° west (west is negative).
+    // We keep latitude and longitude in their own constants because the
+    // raDecToAltAz function (STEP 4c) needs them as plain numbers too.
+    const LATITUDE = 43.65;
+    const LONGITUDE = -79.38;
+    // The third number is height above sea level in metres (about 76 m).
+    const observer = new Astronomy.Observer(LATITUDE, LONGITUDE, 76);
+
+    // STEP 3: The list of objects we want to check.
+    // These names match the body names Astronomy Engine understands.
+    const bodies = ["Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"];
+
+    // STEP 3b: The 20 brightest stars in the night sky.
+    //   ra  = right ascension, in HOURS (0 to 24). It's like longitude on the sky,
+    //         measured in hours because the sky turns once a day: 24 h = 360°.
+    //   dec = declination, in degrees (-90 to +90). It's like latitude on the sky.
+    //   mag = magnitude (brightness). Smaller = brighter.
+    // "J2000" means these are the positions as they were on 1 January 2000.
+    // Stars shift very slowly (the Earth's axis wobbles, which is called "precession"),
+    // so today they're only about 0.3° away from these numbers.
+    // Some of these stars are far south and never rise in Toronto (Canopus,
+    // Rigil Kentaurus, Achernar, Hadar, Acrux, Mimosa), so they'll never show up below.
+    const stars = [
+      { name: "Sirius",          ra: 6.7525,  dec: -16.7161, mag: -1.46 },
+      { name: "Canopus",         ra: 6.3992,  dec: -52.6957, mag: -0.74 },
+      { name: "Rigil Kentaurus", ra: 14.6600, dec: -60.8340, mag: -0.27 },
+      { name: "Arcturus",        ra: 14.2610, dec: 19.1824,  mag: -0.05 },
+      { name: "Vega",            ra: 18.6156, dec: 38.7837,  mag: 0.03 },
+      { name: "Capella",         ra: 5.2782,  dec: 45.9980,  mag: 0.08 },
+      { name: "Rigel",           ra: 5.2423,  dec: -8.2016,  mag: 0.13 },
+      { name: "Procyon",         ra: 7.6550,  dec: 5.2250,   mag: 0.34 },
+      { name: "Achernar",        ra: 1.6286,  dec: -57.2368, mag: 0.46 },
+      { name: "Betelgeuse",      ra: 5.9195,  dec: 7.4071,   mag: 0.50 },
+      { name: "Hadar",           ra: 14.0637, dec: -60.3730, mag: 0.61 },
+      { name: "Altair",          ra: 19.8464, dec: 8.8683,   mag: 0.76 },
+      { name: "Acrux",           ra: 12.4433, dec: -63.0991, mag: 0.76 },
+      { name: "Aldebaran",       ra: 4.5987,  dec: 16.5093,  mag: 0.86 },
+      { name: "Antares",         ra: 16.4901, dec: -26.4320, mag: 0.96 },
+      { name: "Spica",           ra: 13.4199, dec: -11.1613, mag: 0.97 },
+      { name: "Pollux",          ra: 7.7553,  dec: 28.0262,  mag: 1.14 },
+      { name: "Fomalhaut",       ra: 22.9608, dec: -29.6222, mag: 1.16 },
+      { name: "Deneb",           ra: 20.6905, dec: 45.2803,  mag: 1.25 },
+      { name: "Mimosa",          ra: 12.7954, dec: -59.6888, mag: 1.25 }
+    ];
+
+    // STEP 4: A helper that turns an azimuth (0–360°) into a compass direction.
+    // Azimuth is measured clockwise from north: 0° = N, 90° = E, 180° = S, 270° = W.
+    // We split the circle into 16 slices of 22.5° each.
+    function azimuthToCompass(azimuth) {
+      const directions = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                          "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+      // Divide by 22.5 and round to find the nearest slice.
+      // "% 16" wraps 360° back around to "N".
+      const index = Math.round(azimuth / 22.5) % 16;
+      return directions[index];
+    }
+
+    // STEP 4a: Remember which sky option is selected.
+    // This variable holds the faintest magnitude you can see with your eyes.
+    // It starts at 4 to match the "City sky" button, which is checked by default.
+    // "let" (not "const") because we change it when you click the toggle.
+    let cutoffMagnitude = 4;
+
+    // Listen for clicks on the toggle. A "change" event fires whenever
+    // a different radio button gets selected.
+    for (const radio of document.querySelectorAll('input[name="sky"]')) {
+      radio.addEventListener("change", () => {
+        // radio.value is text ("4" or "6"), so Number() turns it into a number.
+        cutoffMagnitude = Number(radio.value);
+        // Redraw both tables straight away instead of waiting for the next minute.
+        updateSky();
+      });
+    }
+
+    // STEP 4b: A helper that decides whether you can see an object.
+    // We check the altitude first: near the horizon, buildings, trees and
+    // thick air near the ground usually block the view, however bright it is.
+    // If it's high enough, we then compare the magnitude with the cutoff
+    // from the toggle. Remember that magnitudes run "backwards": a bigger
+    // number means a FAINTER object.
+    function canISeeIt(altitude, magnitude) {
+      if (altitude < 10) {
+        return "Too low";
+      }
+      if (magnitude > cutoffMagnitude) {
+        return "Telescope only";
+      }
+      return "Naked eye";
+    }
+
+    // STEP 4c: Convert a sky position (RA/Dec) into altitude and azimuth
+    // for a given place and time. This is a hand-written version of what
+    // Astronomy.Horizon() does, and STEP 6 checks it against the library.
+    //
+    // Inputs:
+    //   raHours - right ascension in hours (0 to 24)
+    //   decDeg  - declination in degrees (-90 to +90)
+    //   date    - a JavaScript Date: the moment you're observing
+    //   lat     - observer's latitude in degrees (north is positive)
+    //   lon     - observer's longitude in degrees (EAST is positive, so Toronto is -79.38)
+    //
+    // Returns an object like { altitude: 35.2, azimuth: 141.7 }, both in degrees.
+    // Azimuth is measured the same way Astronomy Engine does: clockwise from north,
+    // 0 = N, 90 = E, 180 = S, 270 = W.
+    //
+    // It leaves out the atmosphere bending light (refraction), so the check
+    // in STEP 6 compares against Astronomy Engine with refraction turned off.
+    function raDecToAltAz(raHours, decDeg, date, lat, lon) {
+      // Helpers: JavaScript's trig functions use radians, not degrees
+      const toRad = deg => deg * Math.PI / 180;
+      const toDeg = rad => rad * 180 / Math.PI;
+
+      // 1. How many days since Jan 1, 2000 at noon (the astronomers' reference moment)
+      const D = (date - Date.UTC(2000, 0, 1, 12)) / 86400000;
+
+      // 2. Sidereal time: how far the sky has turned, in hours (0–24)
+      //    The sky turns slightly faster than 24h/day, hence the 24.0657...
+      //    lon / 15 shifts it for Toronto (15° of longitude = 1 hour)
+      let lst = (18.697374558 + 24.06570982441908 * D + lon / 15) % 24;
+      if (lst < 0) lst += 24;
+
+      // 3. Hour angle: how far the star has moved past due south, converted to radians
+      const H = toRad((lst - raHours) * 15);
+      const dec = toRad(decDeg);
+      const phi = toRad(lat);
+
+      // 4. Altitude: how high above the horizon
+      const sinAlt = Math.sin(dec) * Math.sin(phi) + Math.cos(dec) * Math.cos(phi) * Math.cos(H);
+      const altitude = toDeg(Math.asin(sinAlt));
+
+      // 5. Azimuth: compass direction, 0° = north, 90° = east
+      let azimuth = toDeg(Math.atan2(
+        -Math.sin(H),
+        Math.tan(dec) * Math.cos(phi) - Math.sin(phi) * Math.cos(H)
+      ));
+      azimuth = (azimuth + 360) % 360; // keep it between 0 and 360
+
+      return { altitude, azimuth };
+    }
+
+    // STEP 4d: Sort a list so "Naked eye" objects come first, and inside
+    // each group, the highest objects come first. Both tables use it.
+    // sort() compares two items (a and b). A negative result puts a first,
+    // a positive result puts b first.
+    function sortByVisibility(list) {
+      list.sort((a, b) => {
+        const aSeen = a.status === "Naked eye";
+        const bSeen = b.status === "Naked eye";
+        if (aSeen && !bSeen) return -1; // only a is visible, so a goes first
+        if (bSeen && !aSeen) return 1;  // only b is visible, so b goes first
+        return b.altitude - a.altitude; // both the same group: higher first
+      });
+    }
+
+    // STEP 4e: Fill one table with rows. "tbodyId" says which table
+    // ("sky-list" or "star-list"), and "list" is the objects to show.
+    function showRows(tbodyId, list, emptyMessage) {
+      const tbody = document.getElementById(tbodyId);
+
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5">${emptyMessage}</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(obj => `
+        <tr>
+          <td>${obj.name}</td>
+          <td>${obj.altitude.toFixed(1)}°</td>
+          <td>${azimuthToCompass(obj.azimuth)} (${obj.azimuth.toFixed(0)}°)</td>
+          <td>${obj.magnitude.toFixed(1)}</td>
+          <td>${obj.status}</td>
+        </tr>
+      `).join("");
+    }
+
+    // STEP 5: The main function that calculates and displays everything.
+    function updateSky() {
+      // The current moment in time.
+      const now = new Date();
+
+      // Show the time in Toronto's time zone, whatever time zone your computer is in.
+      document.getElementById("time").textContent = now.toLocaleString("en-CA", {
+        timeZone: "America/Toronto",
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short"
+      });
+
+      // Work out the position of each planet and keep only the ones above the horizon.
+      const planetsAbove = [];
+
+      for (const body of bodies) {
+        // 5a: Find the object's position on the sky as seen from Toronto.
+        //     This gives "right ascension" and "declination" — like
+        //     longitude and latitude, but painted on the sky.
+        //     ofdate = true and aberration = true give the most accurate apparent position.
+        const equ = Astronomy.Equator(body, now, observer, true, true);
+
+        // 5b: Convert that into "horizontal" coordinates for our location:
+        //     altitude (height above the horizon) and azimuth (compass bearing).
+        //     "normal" adds the small lift caused by the atmosphere bending light.
+        const hor = Astronomy.Horizon(now, observer, equ.ra, equ.dec, "normal");
+
+        // 5c: If altitude is above 0°, the object is above the horizon.
+        if (hor.altitude > 0) {
+          // 5d: Find how bright the object looks from Earth right now.
+          //     Astronomy.Illumination works out the brightness from the
+          //     object's distance and how much of its lit side faces us.
+          //     The ".mag" property is the magnitude.
+          const magnitude = Astronomy.Illumination(body, now).mag;
+
+          planetsAbove.push({
+            name: body,
+            altitude: hor.altitude,
+            azimuth: hor.azimuth,
+            magnitude: magnitude,
+            status: canISeeIt(hor.altitude, magnitude)
+          });
+        }
+      }
+
+      // 5e: Now the stars. Planets move across the sky over days and weeks, so
+      //     we had to ask Equator() where they are. Stars stay put, and we
+      //     already have their RA and Dec in our list, so we can turn them
+      //     into altitude and azimuth with raDecToAltAz from STEP 4c.
+      //     Their brightness doesn't change either, so we use the magnitude
+      //     from the list.
+      //     (raDecToAltAz leaves out refraction, the atmosphere bending light,
+      //     so a star very near the horizon really sits about half a degree
+      //     higher than shown. That doesn't matter here: anything under 10°
+      //     is "Too low" anyway.)
+      const starsAbove = [];
+
+      for (const star of stars) {
+        // raDecToAltAz returns { altitude, azimuth }, the same shape as
+        // Astronomy.Horizon(), so it works just like the planet loop above.
+        const hor = raDecToAltAz(star.ra, star.dec, now, LATITUDE, LONGITUDE);
+
+        if (hor.altitude > 0) {
+          starsAbove.push({
+            name: star.name,
+            altitude: hor.altitude,
+            azimuth: hor.azimuth,
+            magnitude: star.mag,
+            status: canISeeIt(hor.altitude, star.mag)
+          });
+        }
+      }
+
+      // 5f: Sort both lists and show them in their tables.
+      sortByVisibility(planetsAbove);
+      sortByVisibility(starsAbove);
+      showRows("sky-list", planetsAbove, "Nothing from the list is above the horizon right now.");
+      showRows("star-list", starsAbove, "None of these stars are above the horizon right now.");
+    }
+
+    // STEP 6: Check the raDecToAltAz function against Astronomy Engine.
+    // The results appear in the browser console: press F12 and open the
+    // "Console" tab. It runs once when the page loads, and you can run it
+    // again any time by typing  checkMyFunction()  in the console.
+    function checkMyFunction() {
+      const now = new Date();
+
+      // A small helper to round to 3 decimal places so the table is readable.
+      const round = x => Number(x.toFixed(3));
+
+      const results = [];
+
+      for (const star of stars) {
+        // 6a: The answer from raDecToAltAz.
+        const mine = raDecToAltAz(star.ra, star.dec, now, LATITUDE, LONGITUDE);
+
+        // 6b: Astronomy Engine's answer for the same RA/Dec and moment.
+        //     We leave out the 5th "refraction" option, so it does pure
+        //     geometry with no atmosphere, the same as a basic formula.
+        const engine = Astronomy.Horizon(now, observer, star.ra, star.dec);
+
+        // 6c: The differences in degrees.
+        //     Azimuth wraps around at 360°: 359° and 1° are only 2° apart,
+        //     not 358°. The "+ 540) % 360) - 180" trick turns any difference
+        //     into a number between -180 and +180.
+        //     Close to straight overhead (altitude near 90°) a tiny change in
+        //     position swings the azimuth a lot, so a bigger azimuth
+        //     difference there is normal.
+        const altDiff = mine.altitude - engine.altitude;
+        const azDiff = ((mine.azimuth - engine.azimuth + 540) % 360) - 180;
+
+        results.push({
+          star: star.name,
+          "our altitude": round(mine.altitude),
+          "engine altitude": round(engine.altitude),
+          "altitude diff": round(altDiff),
+          "our azimuth": round(mine.azimuth),
+          "engine azimuth": round(engine.azimuth),
+          "azimuth diff": round(azDiff)
+        });
+      }
+
+      // 6d: console.table prints a list of objects as a neat table.
+      //     Differences of a few hundredths of a degree or less mean the function is right.
+      console.log("Checking raDecToAltAz against Astronomy Engine (differences in degrees):");
+      console.table(results);
+    }
+
+    // STEP 7: Run everything once straight away, then update every minute.
+    // We wait until the start of the next minute first, so the clock
+    // changes at the same moment a real clock would.
+    updateSky();
+    checkMyFunction();
+
+    const msUntilNextMinute = 60000 - (Date.now() % 60000);
+    setTimeout(() => {
+      updateSky();
+      setInterval(updateSky, 60000); // 60000 milliseconds = 1 minute
+    }, msUntilNextMinute);
+  </script>
+
+</body>
+</html>
