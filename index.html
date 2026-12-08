@@ -56,6 +56,19 @@
     /* "input:checked + label" means: the label right after a checked radio button */
     .sky-toggle input:checked + label { background: #3a4680; color: #ffffff; }
 
+    /* The "Should I go outside?" banner. Its border colour changes with the
+       verdict: JavaScript adds the class "clear", "partly" or "cloudy". */
+    .banner { border: 2px solid #3a4680; border-radius: 10px; padding: 12px 16px; margin: 16px 0; }
+    .banner.clear  { border-color: #5fd68a; }
+    .banner.partly { border-color: #f0c05a; }
+    .banner.cloudy { border-color: #8a93b8; }
+    #outside-verdict { font-size: 1.15em; font-weight: 600; margin: 0; }
+    /* The 6 hourly boxes sit side by side ("flex"), and wrap on narrow screens */
+    #outside-hours { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+    #outside-hours div { background: #121a3a; border-radius: 6px; padding: 4px 8px; text-align: center; font-size: 0.85em; }
+    #outside-hours span { display: block; color: #9fb0ff; }
+    .note a { color: #9fb0ff; }
+
     /* The sky map: as wide as the page allows, up to 480px, and always square */
     #sky-map { display: block; width: 100%; max-width: 480px; aspect-ratio: 1; margin: 16px auto 0; }
   </style>
@@ -64,6 +77,13 @@
 
   <h1>Tonight's sky from Toronto</h1>
   <p id="time">Loading…</p>
+
+  <!-- "Should I go outside?": filled in by JavaScript (STEP 11) -->
+  <div id="outside-banner" class="banner">
+    <p id="outside-verdict">Should I go outside? Checking the weather…</p>
+    <div id="outside-hours"></div>
+    <p id="outside-detail" class="note"></p>
+  </div>
 
   <!--
     The City sky / Dark sky toggle.
@@ -885,6 +905,7 @@
     // show the passes.
     let issSatrec = null;     // the ISS's orbit, once downloaded
     let tleSourceText = "";   // where the TLE came from and how old it is
+    let latestPasses = null;  // the latest list of passes, for the banner (STEP 11)
 
     async function updatePasses() {
       const status = document.getElementById("pass-status");
@@ -911,6 +932,11 @@
         showPasses(passes);
         document.getElementById("pass-table").hidden = false;
         status.textContent = tleSourceText;
+
+        // 9f-3: Save the passes and refresh the banner, which mentions
+        //       tonight's visible pass if there is one (STEP 11).
+        latestPasses = passes;
+        updateBanner();
 
       } catch (error) {
         // Both TLE sources failed (or something else went wrong).
@@ -1128,6 +1154,212 @@
       }
       ctx.globalAlpha = 1;  // back to solid
     }
+
+    // STEP 11: "Should I go outside?"
+    //
+    // How two data sources are combined:
+    //   The banner needs two things that arrive separately, at different times:
+    //     1. the cloud forecast, from the Open-Meteo weather API (this step), and
+    //     2. the ISS passes, worked out in STEP 9 after downloading the TLE.
+    //   Either one might arrive first, and either one might fail. So neither
+    //   waits for the other. Each saves its latest result in its own variable
+    //   (latestWeather here, latestPasses in STEP 9) and then calls
+    //   updateBanner(), which builds the banner from whatever it has:
+    //     - no forecast yet:        a "checking" or "couldn't get it" message
+    //     - forecast, no passes:    the cloud verdict on its own
+    //     - forecast and passes:    the cloud verdict, plus tonight's visible
+    //                               ISS pass if there is one, with the
+    //                               forecast cloud cover for that hour
+    //   So if one source fails, the other still shows what it knows.
+
+    // Open-Meteo is free and needs no key. The address says what we want:
+    //   latitude, longitude   where: Toronto
+    //   hourly=cloud_cover    how much of the sky is covered by cloud, in %, for each hour
+    //   forecast_days=3       enough to cover tonight, even late into the early morning
+    //   timeformat=unixtime   times as seconds since 1 January 1970 (UTC), which
+    //                         are easy to compare with JavaScript times
+    const WEATHER_URL = "https://api.open-meteo.com/v1/forecast" +
+      `?latitude=${LATITUDE}&longitude=${LONGITUDE}` +
+      "&hourly=cloud_cover&forecast_days=3&timeformat=unixtime";
+
+    let latestWeather = null;   // { times: [...], clouds: [...] } once downloaded
+    let weatherFailed = false;  // true if the most recent download failed
+
+    // STEP 11a: Download the forecast, save it, and refresh the banner.
+    async function updateWeather() {
+      try {
+        const response = await fetch(WEATHER_URL, { signal: AbortSignal.timeout(10000) });
+        if (!response.ok) {
+          throw new Error(`Open-Meteo answered with status ${response.status}`);
+        }
+        const data = await response.json();
+
+        // The answer has two lists of the same length, one entry per hour:
+        //   data.hourly.time:        [1796688000, 1796691600, ...]  (seconds)
+        //   data.hourly.cloud_cover: [6, 52, ...]                   (%)
+        // The same position in both lists belongs to the same hour.
+        if (!data.hourly || !Array.isArray(data.hourly.time) || !Array.isArray(data.hourly.cloud_cover)) {
+          throw new Error("Open-Meteo's answer didn't contain hourly cloud cover");
+        }
+        latestWeather = {
+          // .map() makes a new list by changing every item: seconds -> milliseconds,
+          // because JavaScript counts time in milliseconds.
+          times: data.hourly.time.map(seconds => seconds * 1000),
+          clouds: data.hourly.cloud_cover
+        };
+        weatherFailed = false;
+      } catch (error) {
+        // Keep any older forecast we already have: it's still better than nothing.
+        console.warn("Weather update failed:", error);
+        weatherFailed = true;
+      }
+      updateBanner();
+    }
+
+    // STEP 11b: When is "tonight"?
+    // The sky counts as dark when the Sun is more than 6° below the horizon,
+    // the same rule as for the ISS passes. Starting now, step forward
+    // 5 minutes at a time, using sunAltitude() from STEP 9b.
+    // Returns { start, end } in milliseconds: when the sky gets dark (or now,
+    // if it already is) and when it gets light again.
+    function findTonight(fromTime) {
+      const STEP_MS = 5 * 60 * 1000;
+      const DAY_MS = 24 * 60 * 60 * 1000;
+
+      let time = fromTime;
+      while (time < fromTime + DAY_MS && sunAltitude(new Date(time)) >= -6) {
+        time += STEP_MS;  // still light: keep going
+      }
+      const start = time;
+      while (time < start + DAY_MS && sunAltitude(new Date(time)) < -6) {
+        time += STEP_MS;  // still dark: keep going
+      }
+      return { start: start, end: time };
+    }
+
+    // STEP 11c: Find the forecast hour that contains a given moment.
+    // findIndex() returns the position of the first item that passes the test,
+    // or -1 if none do (for example, if the moment is past the end of the forecast).
+    function forecastHourIndex(time) {
+      const HOUR_MS = 60 * 60 * 1000;
+      return latestWeather.times.findIndex(hourStart => time >= hourStart && time < hourStart + HOUR_MS);
+    }
+
+    // STEP 11d: Turn an average cloud cover into a verdict. "style" picks the
+    // banner's border colour (see the .banner classes in the CSS).
+    function cloudVerdict(averageCloud) {
+      if (averageCloud <= 30) {
+        return { text: "Clear, go look", style: "clear" };
+      }
+      if (averageCloud <= 70) {
+        return { text: "Partly cloudy", style: "partly" };
+      }
+      return { text: "Cloudy, stay in", style: "cloudy" };
+    }
+
+    // A helper to show a time in Toronto as "10:00 p.m."
+    function torontoTime(time) {
+      return new Date(time).toLocaleTimeString("en-CA", {
+        timeZone: "America/Toronto", hour: "numeric", minute: "2-digit"
+      });
+    }
+
+    // STEP 11e: Build the banner from whatever data we have.
+    function updateBanner() {
+      const banner = document.getElementById("outside-banner");
+      const verdictText = document.getElementById("outside-verdict");
+      const hoursBox = document.getElementById("outside-hours");
+      const detail = document.getElementById("outside-detail");
+
+      // 11e-1: No forecast yet: either still downloading, or it failed.
+      if (latestWeather === null) {
+        banner.className = "banner";
+        verdictText.textContent = weatherFailed
+          ? "Couldn't get the weather forecast right now. Trying again in 30 minutes."
+          : "Should I go outside? Checking the weather…";
+        hoursBox.innerHTML = "";
+        detail.textContent = "";
+        return;
+      }
+
+      // 11e-2: Which 6 hours to look at? If it's already dark, the next
+      //        6 hours from now. If it's still light, the first 6 hours
+      //        after dark, because that's when stargazing happens.
+      const now = Date.now();
+      const tonight = findTonight(now);
+      const firstHour = forecastHourIndex(tonight.start);
+      if (firstHour === -1) {
+        banner.className = "banner";
+        verdictText.textContent = "The weather forecast doesn't cover tonight yet.";
+        hoursBox.innerHTML = "";
+        detail.textContent = "";
+        return;
+      }
+      // slice(a, b) takes the items from position a up to (not including) b.
+      const hourTimes = latestWeather.times.slice(firstHour, firstHour + 6);
+      const hourClouds = latestWeather.clouds.slice(firstHour, firstHour + 6);
+
+      // 11e-3: The average cloud cover: add them all up, divide by how many.
+      //        reduce() walks through a list, carrying a running total along.
+      const total = hourClouds.reduce((sum, cloud) => sum + cloud, 0);
+      const average = total / hourClouds.length;
+      const verdict = cloudVerdict(average);
+
+      // 11e-4: The ISS. Look for the first "Visible" pass that starts
+      //        tonight, between dark and light. find() returns the first item
+      //        that passes the test, or undefined if none do.
+      let issText = "";
+      if (latestPasses !== null) {
+        const pass = latestPasses.find(p =>
+          p.visible && p.start.getTime() >= tonight.start && p.start.getTime() < tonight.end);
+
+        if (pass) {
+          // Combine the two sources: look up the forecast for the hour of the pass.
+          const passHour = forecastHourIndex(pass.start.getTime());
+          const cloudThen = passHour === -1 ? null : latestWeather.clouds[passHour];
+
+          const when = pass.inProgress ? "is passing over right now" : `flies over at ${torontoTime(pass.start)}`;
+          issText = ` The ISS ${when}, up to ${pass.maxAltitude.toFixed(0)}° high, ` +
+                    `rising in the ${azimuthToCompass(pass.riseAzimuth)}`;
+          if (cloudThen === null) {
+            issText += ".";
+          } else if (cloudThen <= 30) {
+            issText += `, and the sky should be clear then (${cloudThen}% cloud).`;
+          } else if (cloudThen <= 70) {
+            issText += `, with some cloud then (${cloudThen}%).`;
+          } else {
+            issText += `, but cloud (${cloudThen}%) will probably hide it.`;
+          }
+        }
+      }
+
+      // 11e-5: Put it all on the page.
+      //        className replaces the element's classes: "banner" plus the
+      //        verdict's style, which sets the border colour.
+      banner.className = "banner " + verdict.style;
+      verdictText.textContent = verdict.text + "." + issText;
+
+      // One small box per hour: the time on top (in a <span>), the cloud cover below.
+      hoursBox.innerHTML = hourTimes.map((time, i) => {
+        const hourLabel = new Date(time).toLocaleTimeString("en-CA", { timeZone: "America/Toronto", hour: "numeric" });
+        return `<div><span>${hourLabel}</span>${hourClouds[i]}%</div>`;
+      }).join("");
+
+      const period = tonight.start === now
+        ? "Next 6 hours"
+        : `Tonight from ${torontoTime(tonight.start)}, when it gets dark`;
+      // Open-Meteo's free data comes with one condition: say where it came from.
+      detail.innerHTML = `${period}: average cloud cover ${Math.round(average)}%. ` +
+        'Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a>.';
+      if (weatherFailed) {
+        detail.innerHTML += " Couldn't refresh the forecast just now, so this is the last one downloaded.";
+      }
+    }
+
+    // STEP 11f: Download the forecast now, then every 30 minutes.
+    // (The ISS passes refresh the banner too, every 10 minutes: see STEP 9f.)
+    updateWeather();
+    setInterval(updateWeather, 30 * 60 * 1000);
   </script>
 
 </body>
