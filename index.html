@@ -20,6 +20,17 @@
           integrity="sha384-LTVHvxfbG3XHla4Lu0C0s9U18B2sBOuzJIeOoVHm2t05SOOORvMbBMEVjXrGau9g"
           crossorigin="anonymous"></script>
 
+  <!--
+    The satellite.js library: it predicts where a satellite will be at any
+    moment, from its orbit data (see STEP 9). It gives us a global object
+    called "satellite". Locked with an integrity hash, like the library above.
+    (Version 6.0.1 is the newest one that comes as a single file for a
+    plain <script> tag. Version 7 only comes as a JavaScript "module".)
+  -->
+  <script src="https://cdn.jsdelivr.net/npm/satellite.js@6.0.1/dist/satellite.min.js"
+          integrity="sha384-ks/q8WwP74/nmNCaw/3Kj9Iv2xK5DsfHUJx18wEND2nHyRN7wjPfXjJF1Ejyj1lH"
+          crossorigin="anonymous"></script>
+
   <style>
     /* Simple dark "night sky" styling */
     body {
@@ -121,6 +132,28 @@
   <p class="note">
     Distance from Toronto is measured along the ground, to the spot on Earth
     directly below the ISS. Updates every 10 seconds.
+  </p>
+
+  <h2>ISS passes over Toronto</h2>
+  <p id="pass-status" class="note">Working out the ISS passes for the next 3 days…</p>
+  <!-- Hidden until the passes have been worked out, like the ISS table above -->
+  <table id="pass-table" hidden>
+    <thead>
+      <tr>
+        <th>Starts</th>
+        <th>Highest</th>
+        <th>Rises in</th>
+        <th>Sets in</th>
+        <th>Can I see it?</th>
+      </tr>
+    </thead>
+    <tbody id="pass-list"></tbody>
+  </table>
+  <p class="note">
+    Only passes that climb higher than 10° are listed. "Starts" is when the ISS
+    rises above the horizon. A pass is "Visible" when the ISS is lit by the Sun
+    while Toronto's sky is dark (the Sun more than 6° below the horizon).
+    That's when it looks like a bright star moving steadily across the sky.
   </p>
 
   <script>
@@ -571,6 +604,306 @@
     // finished before the next one starts.
     updateISS();
     setInterval(updateISS, 10000);
+
+    // STEP 9: Predict when the ISS passes over Toronto in the next 3 days.
+    //
+    // What's a TLE?
+    //   To predict where a satellite will be, you need to know its orbit.
+    //   A TLE ("two-line element set") describes an orbit in two lines of
+    //   exactly 69 characters, a format from the days of punched cards.
+    //   For example:
+    //     1 25544U 98067A   26341.51979167  .00009811  00000+0  18101-3 0  9993
+    //     2 25544  51.6299 162.2627 0007265 104.5242 255.6553 15.49771171598622
+    //   Some of the numbers:
+    //     25544           the ISS's catalogue number
+    //     26341.51979167  when this was measured (the "epoch"): year 2026, day 341.52
+    //     51.6299         the orbit's tilt against the equator, in degrees
+    //     0007265         how stretched the orbit is (0.0007265: almost a perfect circle)
+    //     15.4977...      how many times it goes round the Earth per day
+    //   satellite.js runs a standard model called SGP4 on these numbers to
+    //   work out where the ISS will be at any moment. The ISS is slowed by the
+    //   thin air at its height and sometimes fires its engines, so a TLE goes
+    //   out of date within days. That's why we download a fresh one each time.
+    //
+    // What's CORS?
+    //   For safety, a browser only lets a page read data from ANOTHER website
+    //   if that website says it's allowed, with a header called
+    //   "Access-Control-Allow-Origin" ("Cross-Origin Resource Sharing").
+    //   CelesTrak currently sends "Access-Control-Allow-Origin: *", meaning
+    //   any website may read it, so this works. If that ever changes, the
+    //   browser blocks the answer, fetch() fails, and we try the backup below.
+    //   (Another fix would be a scheduled GitHub Action that downloads the TLE
+    //   into this repository, so the page reads it from its own website.)
+    const CELESTRAK_TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
+    const BACKUP_TLE_URL = "https://api.wheretheiss.at/v1/satellites/25544/tles";
+
+    // STEP 9a: Download the latest TLE. Try CelesTrak first, then the backup.
+    // It returns { line1, line2, source }, or throws an error if both fail.
+    async function fetchTLE() {
+      // 9a-1: CelesTrak answers with plain text: a name line, then line 1 and line 2.
+      try {
+        const response = await fetch(CELESTRAK_TLE_URL, { signal: AbortSignal.timeout(10000) });
+        if (!response.ok) {
+          throw new Error(`CelesTrak answered with status ${response.status}`);
+        }
+        // .text() reads the answer as plain text (the ISS API used .json()).
+        const text = await response.text();
+        // Split the text into lines, trim spaces, and pick out the lines
+        // that start with "1 " and "2 ".
+        const lines = text.split("\n").map(line => line.trim());
+        const line1 = lines.find(line => line.startsWith("1 "));
+        const line2 = lines.find(line => line.startsWith("2 "));
+        if (!line1 || !line2) {
+          throw new Error("CelesTrak's answer didn't contain a TLE");
+        }
+        return { line1, line2, source: "CelesTrak" };
+      } catch (error) {
+        // Don't give up yet: note the problem in the console and try the backup.
+        console.warn("Couldn't get the TLE from CelesTrak, trying the backup:", error);
+      }
+
+      // 9a-2: The backup answers in JSON, with the two lines as "line1" and "line2".
+      //       There's no try/catch here: if this fails too, the error goes
+      //       up to whoever called fetchTLE() (STEP 9f), which shows a message.
+      const response = await fetch(BACKUP_TLE_URL, { signal: AbortSignal.timeout(10000) });
+      if (!response.ok) {
+        throw new Error(`The backup TLE source answered with status ${response.status}`);
+      }
+      const data = await response.json();
+      return { line1: data.line1, line2: data.line2, source: "wheretheiss.at" };
+    }
+
+    // STEP 9b: Find the Sun's direction and height.
+    // We mix two libraries here: satellite.js knows where the ISS is, and
+    // Astronomy Engine knows where the Sun is.
+
+    // The Sun's altitude as seen from Toronto. Below -6° the sky is dark enough
+    // to see the ISS ("civil twilight" has ended).
+    function sunAltitude(date) {
+      const equ = Astronomy.Equator("Sun", date, observer, true, true);
+      return Astronomy.Horizon(date, observer, equ.ra, equ.dec, "normal").altitude;
+    }
+
+    // The direction from the Earth's centre to the Sun, as an arrow 1 unit long
+    // (a "unit vector") with x, y, z parts. It uses the same x, y, z axes as
+    // satellite.js: x points along the equator towards a fixed point in the
+    // sky (where RA = 0h), and z points to the north pole.
+    function sunDirection(date) {
+      const equ = Astronomy.Equator("Sun", date, observer, true, true);
+      const ra = equ.ra * 15 * Math.PI / 180;  // hours -> degrees -> radians
+      const dec = equ.dec * Math.PI / 180;     // degrees -> radians
+      return {
+        x: Math.cos(dec) * Math.cos(ra),
+        y: Math.cos(dec) * Math.sin(ra),
+        z: Math.sin(dec)
+      };
+    }
+
+    // STEP 9c: Is the ISS in sunlight, or in the Earth's shadow?
+    // The Earth's shadow is roughly a long tube (a cylinder) as wide as the
+    // Earth, stretching away on the side facing away from the Sun.
+    // "position" is the ISS's x, y, z position in km from the Earth's centre.
+    function isSunlit(position, sun) {
+      const EARTH_RADIUS_KM = 6371;
+
+      // 9c-1: How far the ISS is along the Sun's direction (a "dot product").
+      //       Positive: it's on the Earth's sunny side, so it must be lit.
+      const along = position.x * sun.x + position.y * sun.y + position.z * sun.z;
+      if (along > 0) {
+        return true;
+      }
+
+      // 9c-2: It's on the night side. Measure how far it is from the centre
+      //       line of the shadow tube. If that's more than the Earth's radius,
+      //       it's outside the shadow and still in sunlight.
+      const dx = position.x - along * sun.x;
+      const dy = position.y - along * sun.y;
+      const dz = position.z - along * sun.z;
+      const distanceFromShadowCentre = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      return distanceFromShadowCentre > EARTH_RADIUS_KM;
+    }
+
+    // STEP 9d: Step through the next few days and find every pass.
+    //
+    // There's no simple formula for "when will it rise?", so we do what a
+    // computer is good at: check where the ISS is every 10 seconds, for
+    // 3 days (that's 25,920 checks, which takes a fraction of a second).
+    // A pass starts when the ISS goes above the horizon (altitude > 0°)
+    // and ends when it goes back below.
+    function predictPasses(satrec, startTime, days) {
+      const toRad = deg => deg * Math.PI / 180;
+      const toDeg = rad => rad * 180 / Math.PI;
+
+      // satellite.js wants the observer's position in radians, and height in km.
+      const observerGd = {
+        latitude: toRad(LATITUDE),
+        longitude: toRad(LONGITUDE),
+        height: 0.076
+      };
+
+      const STEP_MS = 10 * 1000;                     // 10 seconds, in milliseconds
+      const endTime = startTime + days * 24 * 60 * 60 * 1000;
+      const passes = [];
+      let current = null;  // the pass we're in the middle of, or null if none
+
+      for (let time = startTime; time <= endTime; time += STEP_MS) {
+        const date = new Date(time);
+
+        // 9d-1: Where is the ISS at this moment? propagate() runs SGP4 and
+        //       gives the position in km from the Earth's centre, in a frame
+        //       that doesn't turn with the Earth ("ECI": Earth-Centred Inertial).
+        const result = satellite.propagate(satrec, date);
+        if (!result.position) {
+          continue;  // SGP4 couldn't work out this moment; skip it
+        }
+
+        // 9d-2: The Earth turns underneath, so convert the position to one that
+        //       turns with the Earth ("ECF": Earth-Centred Fixed). gstime() gives
+        //       the Earth's rotation angle at this moment, like sidereal time
+        //       in raDecToAltAz.
+        const gmst = satellite.gstime(date);
+        const positionEcf = satellite.eciToEcf(result.position, gmst);
+
+        // 9d-3: Now turn that into altitude ("elevation") and azimuth as seen
+        //       from Toronto. They come back in radians, so convert to degrees.
+        //       Azimuth is measured clockwise from north, like everywhere else here.
+        const look = satellite.ecfToLookAngles(observerGd, positionEcf);
+        const altitude = toDeg(look.elevation);
+        const azimuth = toDeg(look.azimuth);
+
+        if (altitude > 0) {
+          // 9d-4: The ISS is above the horizon. If no pass is going on yet,
+          //       this is the start of a new one.
+          if (current === null) {
+            current = {
+              start: date,
+              inProgress: time === startTime,  // already up when we started looking
+              riseAzimuth: azimuth,
+              maxAltitude: altitude,
+              setAzimuth: azimuth,
+              visible: false,
+              skyWasDark: false
+            };
+          }
+
+          // 9d-5: Keep track of the highest point, and the latest direction
+          //       (the last one we see before it sets is where it sets).
+          current.maxAltitude = Math.max(current.maxAltitude, altitude);
+          current.setAzimuth = azimuth;
+
+          // 9d-6: Can it be seen right now? Only check the part of the pass
+          //       above 10°, and only then do the slower Sun calculations.
+          if (altitude > 10) {
+            const skyIsDark = sunAltitude(date) < -6;
+            if (skyIsDark) {
+              current.skyWasDark = true;
+              if (isSunlit(result.position, sunDirection(date))) {
+                current.visible = true;
+              }
+            }
+          }
+        } else if (current !== null) {
+          // 9d-7: The ISS just went below the horizon: the pass is over.
+          //       Keep it only if it climbed higher than 10°.
+          if (current.maxAltitude > 10) {
+            passes.push(current);
+          }
+          current = null;
+        }
+      }
+
+      // 9d-8: If a pass is still going on when we stop looking, keep it too.
+      if (current !== null && current.maxAltitude > 10) {
+        passes.push(current);
+      }
+      return passes;
+    }
+
+    // STEP 9e: Show the passes in the table.
+    function showPasses(passes) {
+      const tbody = document.getElementById("pass-list");
+
+      if (passes.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5">No passes higher than 10° in the next 3 days.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = passes.map(pass => {
+        // Format the start time in Toronto time, like "Tue, Dec 8, 6:12 p.m."
+        const startText = pass.inProgress
+          ? "Now (already up)"
+          : pass.start.toLocaleString("en-CA", {
+              timeZone: "America/Toronto",
+              weekday: "short", month: "short", day: "numeric",
+              hour: "numeric", minute: "2-digit"
+            });
+
+        // Say why a pass can't be seen, which is more useful than just "No".
+        let verdict;
+        if (pass.visible) {
+          verdict = "Visible";
+        } else if (!pass.skyWasDark) {
+          verdict = "Not visible: sky too bright";
+        } else {
+          verdict = "Not visible: in Earth's shadow";
+        }
+
+        return `
+          <tr>
+            <td>${startText}</td>
+            <td>${pass.maxAltitude.toFixed(0)}°</td>
+            <td>${azimuthToCompass(pass.riseAzimuth)}</td>
+            <td>${azimuthToCompass(pass.setAzimuth)}</td>
+            <td>${verdict}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // STEP 9f: Put it all together: download the TLE, then work out and
+    // show the passes.
+    let issSatrec = null;     // the ISS's orbit, once downloaded
+    let tleSourceText = "";   // where the TLE came from and how old it is
+
+    async function updatePasses() {
+      const status = document.getElementById("pass-status");
+
+      try {
+        // 9f-1: Download the TLE only once. A page is rarely left open long
+        //       enough for it to go out of date.
+        if (issSatrec === null) {
+          const tle = await fetchTLE();
+          // twoline2satrec() reads the two lines and prepares them for SGP4
+          // (a "satrec" is a satellite record).
+          issSatrec = satellite.twoline2satrec(tle.line1, tle.line2);
+
+          // Work out the TLE's age from its epoch: epochyr is the year's last
+          // two digits, epochdays is the day of the year (1.0 = 1 January, 00:00 UTC).
+          const year = 2000 + issSatrec.epochyr;
+          const epoch = Date.UTC(year, 0, 1) + (issSatrec.epochdays - 1) * 24 * 60 * 60 * 1000;
+          const hoursOld = Math.round((Date.now() - epoch) / (60 * 60 * 1000));
+          tleSourceText = `Orbit data (TLE) from ${tle.source}, measured ${hoursOld} hours ago.`;
+        }
+
+        // 9f-2: Work out the passes from now, for 3 days, and show them.
+        const passes = predictPasses(issSatrec, Date.now(), 3);
+        showPasses(passes);
+        document.getElementById("pass-table").hidden = false;
+        status.textContent = tleSourceText;
+
+      } catch (error) {
+        // Both TLE sources failed (or something else went wrong).
+        console.warn("ISS pass prediction failed:", error);
+        status.textContent = "Couldn't download the ISS orbit data, so passes can't be predicted right now. " +
+                             "Trying again in 10 minutes.";
+      }
+    }
+
+    // STEP 9g: Work out the passes now, then every 10 minutes, so passes
+    // that have finished drop off the list. (If the download failed, this
+    // also tries it again.)
+    updatePasses();
+    setInterval(updatePasses, 10 * 60 * 1000);
   </script>
 
 </body>
