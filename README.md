@@ -18,7 +18,8 @@ and whether it's worth going outside to look.
   brightness, with name labels placed so they don't overlap.
 - **Moon and planets.** The Moon and the planets (Mercury to Neptune) that are
   above the horizon, with their altitude, compass direction and brightness (magnitude).
-- **Bright stars.** The 20 brightest stars that are above the horizon, the same way.
+- **Bright stars.** The 20 brightest stars that are above the horizon, the same way,
+  plus Polaris, the North Star, which always sits due north and marks the way.
 - **Can I see it?** Each object is marked **Naked eye**, **Telescope only**, or
   **Too low** (under 10° above the horizon). A **City sky / Dark sky** toggle sets
   the faintest magnitude that counts as visible: 4 in the city, 6 in the countryside.
@@ -50,7 +51,7 @@ build step. The code is commented step by step.
   Integrity hashes, so the browser refuses to run them if the files ever change.
 - `raDecToAltAz` converts right ascension and declination into altitude and
   azimuth. Open the browser console (F12) to see it checked against
-  Astronomy Engine for all 20 stars: the differences are a few thousandths of a degree.
+  Astronomy Engine for all 21 stars: the differences are a few thousandths of a degree.
 - ISS passes are found by checking the ISS's position every 10 seconds for 3 days,
   which takes a fraction of a second.
 

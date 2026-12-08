@@ -207,7 +207,7 @@
     // These names match the body names Astronomy Engine understands.
     const bodies = ["Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"];
 
-    // STEP 3b: The 20 brightest stars in the night sky.
+    // STEP 3b: The 20 brightest stars in the night sky, plus Polaris.
     //   ra  = right ascension, in HOURS (0 to 24). It's like longitude on the sky,
     //         measured in hours because the sky turns once a day: 24 h = 360°.
     //   dec = declination, in degrees (-90 to +90). It's like latitude on the sky.
@@ -217,6 +217,12 @@
     // so today they're only about 0.3° away from these numbers.
     // Some of these stars are far south and never rise in Toronto (Canopus,
     // Rigil Kentaurus, Achernar, Hadar, Acrux, Mimosa), so they'll never show up below.
+    //
+    // Polaris, the North Star, is added at the end even though it's fainter
+    // (about the 48th brightest). It sits almost exactly above the Earth's
+    // North Pole, so while the whole sky turns around it, it barely moves:
+    // from Toronto it's always due north, about 44° up (the same as Toronto's
+    // latitude). That makes it the classic way to find north at night.
     const stars = [
       { name: "Sirius",          ra: 6.7525,  dec: -16.7161, mag: -1.46 },
       { name: "Canopus",         ra: 6.3992,  dec: -52.6957, mag: -0.74 },
@@ -237,7 +243,8 @@
       { name: "Pollux",          ra: 7.7553,  dec: 28.0262,  mag: 1.14 },
       { name: "Fomalhaut",       ra: 22.9608, dec: -29.6222, mag: 1.16 },
       { name: "Deneb",           ra: 20.6905, dec: 45.2803,  mag: 1.25 },
-      { name: "Mimosa",          ra: 12.7954, dec: -59.6888, mag: 1.25 }
+      { name: "Mimosa",          ra: 12.7954, dec: -59.6888, mag: 1.25 },
+      { name: "Polaris",         ra: 2.5303,  dec: 89.2641,  mag: 1.98 }
     ];
 
     // STEP 4: A helper that turns an azimuth (0–360°) into a compass direction.
