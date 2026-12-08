@@ -102,6 +102,27 @@
     Updates every minute.
   </p>
 
+  <h2>International Space Station</h2>
+  <!-- A status line: says when the numbers were last updated, or what went wrong -->
+  <p id="iss-status" class="note">Looking for the ISS…</p>
+  <!--
+    "hidden" keeps this table invisible until the first successful update,
+    so you never see an empty table. JavaScript removes it when data arrives.
+  -->
+  <table id="iss-table" hidden>
+    <tbody>
+      <tr><th>Latitude</th><td id="iss-lat"></td></tr>
+      <tr><th>Longitude</th><td id="iss-lon"></td></tr>
+      <tr><th>Altitude</th><td id="iss-alt"></td></tr>
+      <tr><th>Speed</th><td id="iss-speed"></td></tr>
+      <tr><th>Distance from Toronto</th><td id="iss-distance"></td></tr>
+    </tbody>
+  </table>
+  <p class="note">
+    Distance from Toronto is measured along the ground, to the spot on Earth
+    directly below the ISS. Updates every 10 seconds.
+  </p>
+
   <script>
     // STEP 2: Describe where we are observing from.
     // Toronto: latitude 43.65° north, longitude 79.38° west (west is negative).
@@ -423,6 +444,133 @@
       updateSky();
       setInterval(updateSky, 60000); // 60000 milliseconds = 1 minute
     }, msUntilNextMinute);
+
+    // STEP 8: The International Space Station's live position.
+    //
+    // Everything above is CALCULATED on your computer. The ISS is different:
+    // we ASK another website where it is right now. That website is an "API":
+    // an address that answers with data (here in JSON format) instead of a web page.
+    // 25544 is the ISS's catalogue number, the ID every satellite gets.
+    const ISS_URL = "https://api.wheretheiss.at/v1/satellites/25544";
+
+    // STEP 8a: A helper that measures the distance between two places on Earth,
+    // along the ground, using the "haversine formula".
+    // Why not just Pythagoras? Because the Earth is round: the shortest path
+    // between two places is a curve over the surface (a "great circle").
+    // The formula works out the angle between the two places as seen from
+    // the centre of the Earth, then multiplies by the Earth's radius.
+    function distanceKm(lat1, lon1, lat2, lon2) {
+      const EARTH_RADIUS_KM = 6371;
+      const toRad = deg => deg * Math.PI / 180;
+
+      // How far apart the two places are in latitude and in longitude, in radians.
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+
+      // "a" is a number between 0 (same place) and 1 (opposite sides of the Earth).
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+
+      // Turn "a" into the angle between the two places, then into kilometres.
+      const angle = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return EARTH_RADIUS_KM * angle;
+    }
+
+    // STEP 8b: A helper to show latitude or longitude as "43.65° N" instead of "43.65".
+    // Positive numbers are north (or east), negative numbers are south (or west).
+    function formatLatLon(value, positiveLetter, negativeLetter) {
+      const letter = value >= 0 ? positiveLetter : negativeLetter;
+      return `${Math.abs(value).toFixed(2)}° ${letter}`;
+    }
+
+    // STEP 8c: Ask the API where the ISS is and show the answer.
+    //
+    // NEW CONCEPT: fetch(), async and await.
+    //   fetch(url) asks a website for data. The answer takes time to arrive over
+    //   the internet, so fetch() doesn't hand back the data straight away. It hands
+    //   back a "Promise": an IOU that says "the answer will be here later".
+    //   "await" means "pause this function until the IOU is paid, then continue".
+    //   You can only use "await" inside a function marked "async".
+    //   While this function waits, the rest of the page keeps working: the clock,
+    //   the toggle and the tables don't freeze.
+    //
+    // NEW CONCEPT: try / catch (error handling).
+    //   Things can go wrong when you talk to another website: no internet, the
+    //   server is down, or it's too slow. If anything inside "try { ... }" fails,
+    //   JavaScript jumps straight to "catch (error) { ... }" instead of crashing.
+    //   That's where we show a friendly message.
+    async function updateISS() {
+      const status = document.getElementById("iss-status");
+      const table = document.getElementById("iss-table");
+
+      try {
+        // 8c-1: Send the request. AbortSignal.timeout(8000) gives up after
+        //       8 seconds (8000 milliseconds), so a slow server can't leave us
+        //       waiting forever. Giving up counts as an error, so it goes to "catch".
+        const response = await fetch(ISS_URL, { signal: AbortSignal.timeout(8000) });
+
+        // 8c-2: fetch() only fails on its own if the request couldn't be sent at
+        //       all (for example, no internet). If the server answers "sorry,
+        //       something went wrong", that still counts as an answer. So we check
+        //       response.ok ourselves (true for success codes like 200), and if it's
+        //       false we "throw" our own error, which also jumps to "catch".
+        //       (Status 429 means "too many requests, slow down".)
+        if (!response.ok) {
+          throw new Error(`The ISS tracker answered with status ${response.status}`);
+        }
+
+        // 8c-3: Read the answer. The body arrives as JSON text, and .json() turns
+        //       it into a JavaScript object. That takes a moment too, so we await it.
+        //       The object looks like:
+        //       { latitude: -14.53, longitude: -134.74, altitude: 421.2, velocity: 27572.1, ... }
+        //       altitude is in km and velocity in km/h.
+        const iss = await response.json();
+
+        // 8c-4: Work out how far the spot below the ISS is from Toronto.
+        const distance = distanceKm(LATITUDE, LONGITUDE, iss.latitude, iss.longitude);
+
+        // 8c-5: Put the numbers into the table.
+        //       toLocaleString adds thousands separators: 27572 becomes "27,572".
+        const wholeNumber = n => n.toLocaleString("en-CA", { maximumFractionDigits: 0 });
+        document.getElementById("iss-lat").textContent = formatLatLon(iss.latitude, "N", "S");
+        document.getElementById("iss-lon").textContent = formatLatLon(iss.longitude, "E", "W");
+        document.getElementById("iss-alt").textContent = `${wholeNumber(iss.altitude)} km`;
+        document.getElementById("iss-speed").textContent = `${wholeNumber(iss.velocity)} km/h`;
+        document.getElementById("iss-distance").textContent = `${wholeNumber(distance)} km`;
+
+        // 8c-6: Show the table (it starts hidden) and say when we last updated.
+        table.hidden = false;
+        const time = new Date().toLocaleTimeString("en-CA", { timeZone: "America/Toronto" });
+        status.textContent = `Updated at ${time} Toronto time.`;
+
+      } catch (error) {
+        // 8c-7: Something went wrong. Log the details in the console for us,
+        //       and show a friendly message on the page for everyone else.
+        //       error.name is "TimeoutError" when our 8-second limit ran out.
+        console.warn("ISS update failed:", error);
+
+        let message;
+        if (error.name === "TimeoutError") {
+          message = "The ISS tracker is taking too long to answer.";
+        } else {
+          message = "Couldn't reach the ISS tracker right now.";
+        }
+
+        // If an earlier update worked, the table still shows those numbers.
+        // Say so, so nobody thinks they're live.
+        if (!table.hidden) {
+          message += " The numbers below are from the last successful update.";
+        }
+
+        status.textContent = message + " Trying again in 10 seconds.";
+      }
+    }
+
+    // STEP 8d: Ask once straight away, then every 10 seconds (10000 milliseconds).
+    // The 8-second timeout is shorter than this, so one request is always
+    // finished before the next one starts.
+    updateISS();
+    setInterval(updateISS, 10000);
   </script>
 
 </body>
