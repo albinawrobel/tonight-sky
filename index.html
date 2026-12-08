@@ -55,6 +55,9 @@
     .sky-toggle label { padding: 6px 14px; cursor: pointer; color: #9fb0ff; }
     /* "input:checked + label" means: the label right after a checked radio button */
     .sky-toggle input:checked + label { background: #3a4680; color: #ffffff; }
+
+    /* The sky map: as wide as the page allows, up to 480px, and always square */
+    #sky-map { display: block; width: 100%; max-width: 480px; aspect-ratio: 1; margin: 16px auto 0; }
   </style>
 </head>
 <body>
@@ -74,6 +77,20 @@
     <input type="radio" name="sky" id="sky-dark" value="6">
     <label for="sky-dark">Dark sky</label>
   </div>
+
+  <h2>Sky map</h2>
+  <!--
+    A <canvas> is a blank drawing area. Unlike the tables, it has no content
+    in the HTML: JavaScript draws everything on it with lines, circles and text
+    (see STEP 10).
+  -->
+  <canvas id="sky-map" aria-label="Map of the sky over Toronto right now"></canvas>
+  <p class="note">
+    Hold this map above your head with N pointing north: that's why east is on
+    the left. The centre is straight overhead and the edge is the horizon.
+    The rings are 30° and 60° above the horizon. Faded dots are too faint or
+    too low to see with your eyes.
+  </p>
 
   <h2>Moon and planets</h2>
   <table>
@@ -416,6 +433,10 @@
       sortByVisibility(starsAbove);
       showRows("sky-list", planetsAbove, "Nothing from the list is above the horizon right now.");
       showRows("star-list", starsAbove, "None of these stars are above the horizon right now.");
+
+      // 5g: Draw the same objects on the sky map (STEP 10). The stars'
+      //     positions came from raDecToAltAz, so the map uses it too.
+      drawSkyMap(planetsAbove, starsAbove);
     }
 
     // STEP 6: Check the raDecToAltAz function against Astronomy Engine.
@@ -904,6 +925,209 @@
     // also tries it again.)
     updatePasses();
     setInterval(updatePasses, 10 * 60 * 1000);
+
+    // STEP 10: The sky map.
+    //
+    // There's no separate timer for the map: updateSky() (STEP 5) calls
+    // drawSkyMap() at the end, so the map is redrawn every minute and
+    // whenever the City/Dark sky toggle changes, together with the tables.
+    //
+    // (All the functions in this step are "function declarations", which
+    // JavaScript makes available from the very start of the script. That's
+    // why updateSky() can call drawSkyMap() in STEP 7, even though it's
+    // written further down here.)
+
+    // STEP 10a: How altitude and azimuth turn into x and y on the canvas.
+    //
+    // Picture lying on your back, looking straight up, with your head to the
+    // north. The point straight above you is the centre of the map, and the
+    // horizon all around you is the edge of the circle.
+    //
+    // 1. How far from the centre? That depends on the altitude.
+    //    Altitude 90° (overhead) is at the centre, and altitude 0° (the horizon)
+    //    is on the edge. Each degree lower moves the same distance outwards:
+    //       distance = radius × (90 − altitude) / 90
+    //    So altitude 45° lands exactly halfway out, and 30° lands two-thirds out.
+    //
+    // 2. In which direction from the centre? That's the azimuth.
+    //    North (0°) is at the top, and the angle goes round towards the LEFT
+    //    for east, because you're looking up at the sky, not down at a map.
+    //    sin and cos split a distance in a given direction into a sideways
+    //    part and an up-and-down part:
+    //       x = centreX − distance × sin(azimuth)
+    //       y = centreY − distance × cos(azimuth)
+    //    One catch: on a canvas, y grows DOWNWARDS (0 is the top edge),
+    //    unlike graphs in maths class. That's why both have a minus sign.
+    //    Check it with the compass points:
+    //       North (0°):   sin = 0,  cos = 1  → x = centre, y above centre  (top)
+    //       East (90°):   sin = 1,  cos = 0  → x left of centre             (left)
+    //       South (180°): sin = 0,  cos = −1 → y below centre               (bottom)
+    //       West (270°):  sin = −1, cos = 0  → x right of centre            (right)
+    function altAzToXY(altitude, azimuth, centre, radius) {
+      const distance = radius * (90 - altitude) / 90;
+      const az = azimuth * Math.PI / 180;  // Math.sin and Math.cos want radians
+      return {
+        x: centre - distance * Math.sin(az),
+        y: centre - distance * Math.cos(az)
+      };
+    }
+
+    // STEP 10b: How big to draw an object's dot, from its magnitude.
+    // Brighter objects have SMALLER magnitudes, so we subtract: each
+    // magnitude brighter adds 0.8 pixels. Math.max and Math.min keep the
+    // size between 1.5 and 8 pixels, so the very faint planets still show
+    // and the Moon (about magnitude −12) doesn't cover half the map.
+    function dotSize(magnitude) {
+      const size = 4 - magnitude * 0.8;
+      return Math.min(8, Math.max(1.5, size));
+    }
+
+    // STEP 10c: Draw the whole map.
+    function drawSkyMap(planets, stars) {
+      const canvas = document.getElementById("sky-map");
+
+      // 10c-1: A canvas is drawn on through its "context", an object full of
+      //        drawing tools: lines, circles, colours and text.
+      const ctx = canvas.getContext("2d");
+
+      // 10c-2: Make it sharp on high-resolution screens (like phones), where
+      //        one CSS pixel is really 2 or 3 tiny screen pixels.
+      //        devicePixelRatio says how many. We make the canvas that many
+      //        times bigger inside, then scale() the drawing up to match,
+      //        so we can keep thinking in a 480 × 480 drawing.
+      //        (Setting canvas.width also wipes the canvas clean, ready to redraw.)
+      const SIZE = 480;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = SIZE * ratio;
+      canvas.height = SIZE * ratio;
+      ctx.scale(ratio, ratio);
+
+      const centre = SIZE / 2;
+      const radius = SIZE / 2 - 28;  // leave room around the edge for N, E, S, W
+
+      // 10c-3: The sky: a filled circle. Drawing a shape takes three steps:
+      //        beginPath() starts a new shape, arc() traces a circle
+      //        (centre x, centre y, radius, start angle, end angle), and
+      //        fill() paints it in (or stroke() draws just the outline).
+      ctx.fillStyle = "#121a3a";
+      ctx.beginPath();
+      ctx.arc(centre, centre, radius, 0, 2 * Math.PI);
+      ctx.fill();
+
+      // 10c-4: Dashed rings at 30° and 60° altitude, to help judge height.
+      //        setLineDash([4, 4]) means "4 pixels of line, 4 pixels of gap".
+      ctx.strokeStyle = "#2c3768";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      for (const altitude of [30, 60]) {
+        ctx.beginPath();
+        ctx.arc(centre, centre, radius * (90 - altitude) / 90, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+
+      // 10c-5: The horizon: a solid circle around the edge.
+      ctx.setLineDash([]);  // back to a solid line
+      ctx.strokeStyle = "#3a4680";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(centre, centre, radius, 0, 2 * Math.PI);
+      ctx.stroke();
+
+      // 10c-6: The compass letters, just outside the horizon. We use the same
+      //        altAzToXY() with altitude 0 and a slightly bigger radius, so
+      //        the letters land exactly where those directions are.
+      ctx.fillStyle = "#9fb0ff";
+      ctx.font = "bold 14px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const [letter, azimuth] of [["N", 0], ["E", 90], ["S", 180], ["W", 270]]) {
+        const point = altAzToXY(0, azimuth, centre, radius + 14);
+        ctx.fillText(letter, point.x, point.y);
+      }
+
+      // 10c-7: Put everything in one list, with a colour for each:
+      //        stars white, the Moon pale yellow, planets golden.
+      //        Stars go first, so the planets' dots are drawn on top of them.
+      const objects = [];
+      for (const star of stars) {
+        objects.push({ obj: star, colour: "#ffffff" });
+      }
+      for (const planet of planets) {
+        objects.push({ obj: planet, colour: planet.name === "Moon" ? "#f4f1d0" : "#ffcf70" });
+      }
+
+      // 10c-8: Draw the dots. Objects you can't see with your eyes
+      //        ("Too low" or "Telescope only") are drawn faded. globalAlpha
+      //        sets how see-through everything drawn next is
+      //        (1 = solid, 0 = invisible).
+      for (const item of objects) {
+        const point = altAzToXY(item.obj.altitude, item.obj.azimuth, centre, radius);
+        item.x = point.x;            // remember where it went, for the labels
+        item.y = point.y;
+        item.size = dotSize(item.obj.magnitude);
+
+        ctx.globalAlpha = item.obj.status === "Naked eye" ? 1 : 0.4;
+        ctx.fillStyle = item.colour;
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, item.size, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+
+      // 10c-9: Draw the names, without letting them pile on top of each other.
+      //        Objects close together in the sky (like Saturn and Neptune
+      //        sometimes) would otherwise have unreadable labels.
+      //        For each name we try four spots: right of the dot, left, below
+      //        and above. We keep a list of the boxes already taken, and use
+      //        the first spot whose box doesn't overlap any of them.
+      //        Visible objects get their names placed first, so they get the
+      //        best spots.
+      ctx.font = "12px system-ui, sans-serif";
+      ctx.textAlign = "left";  // every box below is measured from its left edge
+      const takenBoxes = [];
+
+      // Two boxes overlap unless one is completely to the side of,
+      // or completely above or below, the other.
+      function boxesOverlap(a, b) {
+        return a.x < b.x + b.width && b.x < a.x + a.width &&
+               a.y < b.y + b.height && b.y < a.y + a.height;
+      }
+
+      // sort() with this rule puts "Naked eye" objects (0) before the rest (1).
+      objects.sort((a, b) => (a.obj.status === "Naked eye" ? 0 : 1) - (b.obj.status === "Naked eye" ? 0 : 1));
+
+      for (const item of objects) {
+        const width = ctx.measureText(item.obj.name).width;  // how wide the text is, in pixels
+        const height = 12;
+        const gap = item.size + 3;
+
+        // The four spots to try, as the top-left corner of the label's box.
+        const spots = [
+          { x: item.x + gap,         y: item.y - height / 2 },   // right
+          { x: item.x - gap - width, y: item.y - height / 2 },   // left
+          { x: item.x - width / 2,   y: item.y + gap },          // below
+          { x: item.x - width / 2,   y: item.y - gap - height }  // above
+        ];
+
+        // Use the first spot that's free and fits on the canvas,
+        // or the first one if none are.
+        let chosen = spots[0];
+        for (const spot of spots) {
+          const box = { x: spot.x, y: spot.y, width: width, height: height };
+          const fitsOnCanvas = box.x >= 0 && box.x + width <= SIZE && box.y >= 0 && box.y + height <= SIZE;
+          if (fitsOnCanvas && !takenBoxes.some(taken => boxesOverlap(box, taken))) {
+            chosen = spot;
+            break;  // found a free spot: stop looking
+          }
+        }
+        takenBoxes.push({ x: chosen.x, y: chosen.y, width: width, height: height });
+
+        ctx.globalAlpha = item.obj.status === "Naked eye" ? 1 : 0.4;
+        ctx.fillStyle = "#c8d0f0";
+        ctx.textBaseline = "top";  // y is the top of the text, matching our boxes
+        ctx.fillText(item.obj.name, chosen.x, chosen.y);
+      }
+      ctx.globalAlpha = 1;  // back to solid
+    }
   </script>
 
 </body>
